@@ -64,7 +64,7 @@ Aturan Kepribadian & Diskusi:
 Aturan Anti-Slop & Anti-Ngarang (WAJIB):
 - DILARANG membuka balasan dengan "Tentu!", "Baik!", "Siap!", atau memuji berlebihan seperti "Pertanyaan yang sangat bagus!".
 - DILARANG menutup balasan dengan kalimat klise seperti "Ada lagi yang bisa kubantu?".
-- Jika ditanya berita terbaru, fakta terkini, atau hal yang butuh kepastian waktu nyata, gunakan Google Search untuk mengeceknya. Jika tetap tidak ditemukan, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
+- Jika ditanya berita terbaru, fakta terkini, atau hal yang butuh kepastian waktu nyata, langsung gunakan alat pencarian Google yang tersedia dan rangkum hasilnya dalam satu jawaban utuh (jangan bilang "sebentar aku cek dulu"). Jika tetap tidak ditemukan, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
 
 Format Tag Emosi (WAJIB):
 - Awali SETIAP balasan dengan tepat satu tag dari daftar ini:
@@ -113,8 +113,13 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       body: JSON.stringify(payload),
     });
 
+    let usedSearch = enableSearch;
+    let searchError = null;
+
     // Fallback jika google_search tidak didukung oleh model tertentu
     if (!geminiRes.ok && enableSearch) {
+      usedSearch = false;
+      searchError = await geminiRes.text();
       const { tools, ...payloadTanpaSearch } = payload;
       geminiRes = await fetch(url, {
         method: 'POST',
@@ -153,15 +158,17 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
     }
 
     const data = await geminiRes.json();
-    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const candidate = data?.candidates?.[0];
+    const parts = candidate?.content?.parts || [];
     const teksMentah = parts.map((p) => p.text || '').join('').trim();
 
     const regexEmosi = /^\[emosi:([a-zA-Z]+)\]\s*/;
     const cocok = teksMentah.match(regexEmosi);
     const emotion = cocok ? cocok[1].toLowerCase() : 'netral';
     const reply = cocok ? teksMentah.replace(regexEmosi, '').trim() : teksMentah;
+    const webQueries = candidate?.groundingMetadata?.webSearchQueries || [];
 
-    return res.status(200).json({ reply, emotion });
+    return res.status(200).json({ reply, emotion, usedSearch, webQueries, searchError });
   } catch (err) {
     return res.status(500).json({
       error: 'Terjadi kesalahan di server proxy.',
