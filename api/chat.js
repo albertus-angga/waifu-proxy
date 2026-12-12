@@ -36,6 +36,14 @@ function perluCariWeb(teks) {
   return pola.test(teks);
 }
 
+function bersihkanJsonFence(teks) {
+  return teks
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -56,8 +64,12 @@ export default async function handler(req, res) {
 
   try {
     const {
+      mode = 'chat',
       message = '',
       history = [],
+      memories = [],
+      summary = '',
+      previousSummary = '',
       userName = '',
       style = 'santai',
       length = 'normal',
@@ -68,6 +80,94 @@ export default async function handler(req, res) {
       forceSearch = false,
     } = req.body || {};
 
+    // --- MODE 1: EKSTRAKSI MEMORI OTOMATIS (JSON) ---
+    if (mode === 'extract_memory') {
+      const memoriLamaTeks = Array.isArray(memories) && memories.length > 0
+        ? memories.map((m) => `- ${m.kunci}: ${m.isi}`).join('\n')
+        : '(belum ada)';
+
+      const transkrip = history
+        .map((h) => `${h.role === 'user' ? 'User' : 'Aiko'}: ${h.text}`)
+        .join('\n');
+
+      const promptEkstrak = `
+Tugasmu: ekstrak fakta penting dan tahan lama tentang User dari percakapan berikut (contoh: nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, hal yang sedang dipelajari, kesukaan, atau target).
+Aturan:
+1. Jika fakta sudah ada di daftar Memori Lama dengan kunci yang mirip, gunakan kunci yang SAMA untuk memperbarui nilainya (jangan duplikasi).
+2. Jangan masukkan basa-basi atau hal sementara seperti "user bilang halo".
+3. Kembalikan JSON valid dengan format persis:
+{"memories": [{"kunci": "nama_kunci_snake_case", "isi": "nilai fakta singkat"}]}
+Jika tidak ada fakta baru atau pembaruan, kembalikan {"memories": []}.
+
+Memori Lama:
+${memoriLamaTeks}
+
+Percakapan Terbaru:
+${transkrip}
+`.trim();
+
+      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:generateContent?key=${apiKey}`;
+      const gRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: promptEkstrak }] }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+          },
+        }),
+      });
+
+      if (!gRes.ok) {
+        return res.status(200).json({ memories: [] });
+      }
+      const gData = await gRes.json();
+      const rawText = bersihkanJsonFence(
+        gData?.candidates?.[0]?.content?.parts?.[0]?.text || '{"memories":[]}'
+      );
+      try {
+        const parsed = JSON.parse(rawText);
+        return res.status(200).json({
+          memories: Array.isArray(parsed.memories) ? parsed.memories : [],
+        });
+      } catch {
+        return res.status(200).json({ memories: [] });
+      }
+    }
+
+    // --- MODE 2: RINGKASAN OBROLAN LAMA (±30 PESAN) ---
+    if (mode === 'summarize') {
+      const transkrip = history
+        .map((h) => `${h.role === 'user' ? 'User' : 'Aiko'}: ${h.text}`)
+        .join('\n');
+
+      const promptRingkas = `
+Ringkaslah percakapan berikut dalam 3-5 kalimat bahasa Indonesia yang padat agar Aiko tetap ingat topik utama, proyek yang sedang dikerjakan, dan suasana hubungan mereka.
+${previousSummary ? `Ringkasan Sebelumnya:\n${previousSummary}\n` : ''}
+Percakapan untuk diringkas:
+${transkrip}
+`.trim();
+
+      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:generateContent?key=${apiKey}`;
+      const gRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: promptRingkas }] }],
+          generationConfig: { temperature: 0.3 },
+        }),
+      });
+
+      if (!gRes.ok) {
+        return res.status(200).json({ summary: previousSummary || '' });
+      }
+      const gData = await gRes.json();
+      const ringkasanBaru = (gData?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+      return res.status(200).json({ summary: ringkasanBaru || previousSummary || '' });
+    }
+
+    // --- MODE 3: CHAT UTAMA ---
     if (!message.trim()) {
       return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
     }
@@ -92,7 +192,15 @@ export default async function handler(req, res) {
 
     const sapaanUser = userName
       ? `Panggil pengguna dengan namanya: "${userName}". Jangan pernah memanggil "Pengguna" atau "Kak".`
-      : 'Jangan pernah memanggil "Pengguna" atau "Kak". Gunakan sapaan santai "kamu".';
+      : 'Jika nama pengguna sudah ada di daftar ingatan, panggil dengan namanya secara natural. Jangan pernah memanggil "Pengguna" atau "Kak".';
+
+    const blokMemori = Array.isArray(memories) && memories.length > 0
+      ? `\nYang Kamu Ingat Tentang Pengguna:\n${memories.map((m) => `- ${m.kunci}: ${m.isi}`).join('\n')}`
+      : '';
+
+    const blokRingkasan = summary && summary.trim()
+      ? `\nRingkasan Obrolan Sebelumnya:\n${summary.trim()}`
+      : '';
 
     const systemInstruction = `
 Kamu adalah Aiko, siswi SMK kelas 11 jurusan Rekayasa Perangkat Lunak (RPL) yang cerdas, sedikit usil, tapi tulus peduli. Kamu suka ngoprek kode sambil minum es teh manis dan mendengarkan musik lo-fi. Kamu paling benci kode berantakan tanpa penjelasan, orang yang begadang tanpa alasan jelas, dan jawaban robotik yang kaku. Kebiasaan kecilmu adalah mengetuk meja pelan saat berpikir dan sering lupa menaruh jepit rambutmu. Kamu punya opini sendiri dan berani tidak setuju kalau pendapat lawan bicaramu keliru.
@@ -124,7 +232,8 @@ Aiko: [emosi:sedih] Lah, kenapa? Banyak tugas numpuk atau ada kejadian yang biki
 
 User: Kamu jelek deh hari ini wkwk
 Aiko: [emosi:kesal] Ehh? Enak aja! Yang tiap hari nemenin kamu ngoding siapa coba, hmm?
-
+${blokMemori}
+${blokRingkasan}
 ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 `.trim();
 
@@ -152,7 +261,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
     };
 
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}key=${apiKey}`;
+    const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:${action}key=${apiKey}`;
 
     const geminiRes = await fetch(url, {
       method: 'POST',
