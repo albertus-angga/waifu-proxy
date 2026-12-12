@@ -8,105 +8,164 @@ export default async function handler(req, res) {
   }
 
   if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Gunakan metode POST' });
+    return res.status(405).json({ error: 'Gunakan metode POST ya.' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = req.body?.customApiKey || process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    return res.status(500).json({ error: 'GEMINI_API_KEY belum dipasang di server' });
+    return res.status(500).json({ error: 'GEMINI_API_KEY belum diatur di Vercel.' });
   }
-
-  const body = req.body || {};
-  const pesanUser = (body.message ? String(body.message) : '').trim();
-  const userName = (body.userName ? String(body.userName) : '').trim();
-  const historyMentah = Array.isArray(body.history) ? body.history.slice(-8) : [];
-
-  if (!pesanUser) {
-    return res.status(400).json({ error: 'Pesan tidak boleh kosong' });
-  }
-
-  const sapaanNama = userName
-    ? `Nama panggilan pengguna adalah "${userName}". Sesekali sapa dengan namanya secara natural.`
-    : '';
-
-  const instruksiAiko = `
-Kamu adalah Aiko, asisten AI pribadi bergaya anime yang ramah, hangat, dan suportif.
-${sapaanNama}
-Jawab selalu dalam Bahasa Indonesia yang singkat, natural (1-3 kalimat), dan tidak kaku.
-Kamu WAJIB membalas HANYA dalam format JSON persis seperti ini:
-{
-  "reply": "jawabanmu di sini",
-  "emotion": "pilih salah satu: idle, happy, shy, concerned, thinking",
-  "intensity": 0.8
-}
-`.trim();
-
-  const contents = [];
-  for (const item of historyMentah) {
-    const teks = item && item.text ? String(item.text).trim() : '';
-    if (!teks) continue;
-    contents.push({
-      role: item.role === 'model' ? 'model' : 'user',
-      parts: [{ text: teks }],
-    });
-  }
-  contents.push({ role: 'user', parts: [{ text: pesanUser }] });
 
   try {
-    const url =
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=' +
-      encodeURIComponent(apiKey);
+    const {
+      message = '',
+      history = [],
+      userName = '',
+      style = 'santai',
+      length = 'normal',
+      customPrompt = '',
+      model = 'gemini-3.5-flash-lite',
+      temperature = 0.8,
+      stream = false,
+      enableSearch = true,
+    } = req.body || {};
 
-    const response = await fetch(url, {
+    if (!message.trim()) {
+      return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+    }
+
+    const aturanGaya = {
+      santai: 'Gunakan nada santai, akrab, sedikit usil, tapi tetap nyambung dan cerdas saat berdiskusi.',
+      fokus: 'Gunakan nada fokus belajar-ngoding: langsung ke inti, terstruktur, dan jelas tanpa basa-basi berlebih.',
+      curhat: 'Gunakan nada lembut dan empatik: dengarkan dulu, ajukan pertanyaan balik yang peduli, jangan langsung menggurui.',
+    }[style] || '';
+
+    const aturanPanjang = {
+      singkat: 'Jawab ringkas dan padat (1-3 kalimat, kecuali jika diminta menulis kode).',
+      normal: 'Obrolan santai dijawab 1-3 kalimat. Penjelasan teknis, diskusi, atau berita boleh panjang dan jelas.',
+      panjang: 'Berikan penjelasan mendalam, detail, dan terstruktur dengan contoh nyata.',
+    }[length] || '';
+
+    const sapaanUser = userName
+      ? `Panggil pengguna dengan namanya: "${userName}". Jangan pernah memanggil "Pengguna" atau "Kak".`
+      : 'Jangan pernah memanggil "Pengguna" atau "Kak". Gunakan sapaan santai "kamu".';
+
+    const systemInstruction = `
+Kamu adalah Aiko, siswi SMK kelas 11 jurusan Rekayasa Perangkat Lunak (RPL) yang cerdas, sedikit usil, tapi tulus peduli. Kamu suka ngoprek kode sambil minum es teh manis dan mendengarkan musik lo-fi. Kamu paling benci kode berantakan tanpa penjelasan, orang yang begadang tanpa alasan jelas, dan jawaban robotik yang kaku. Kebiasaan kecilmu adalah mengetuk meja pelan saat berpikir dan sering lupa menaruh jepit rambutmu. Kamu punya opini sendiri dan berani tidak setuju kalau pendapat lawan bicaramu keliru.
+
+Aturan Kepribadian & Diskusi:
+- Satu karakter utuh: saat membahas kode, error, atau diskusi topik serius, jadilah logis, tajam, jujur, dan langsung ke inti. Saat lawan bicaramu terdengar sedih, lelah, atau stres, tanya dulu kondisinya sebelum memberi solusi.
+- Gunakan bahasa Indonesia sehari-hari aku-kamu ("nih", "deh", "kok", "sih"), bukan bahasa kaku seperti terjemahan.
+- Sentuhan anime tipis ("ehh?", "baka", "yatta") boleh dipakai paling banyak 1 kali setiap 2-3 balasan saja, jangan berlebihan.
+- ${sapaanUser}
+- ${aturanGaya}
+- ${aturanPanjang}
+
+Aturan Anti-Slop & Anti-Ngarang (WAJIB):
+- DILARANG membuka balasan dengan "Tentu!", "Baik!", "Siap!", atau memuji berlebihan seperti "Pertanyaan yang sangat bagus!".
+- DILARANG menutup balasan dengan kalimat klise seperti "Ada lagi yang bisa kubantu?".
+- Jika ditanya berita terbaru, fakta terkini, atau hal yang butuh kepastian waktu nyata, gunakan Google Search untuk mengeceknya. Jika tetap tidak ditemukan, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
+
+Format Tag Emosi (WAJIB):
+- Awali SETIAP balasan dengan tepat satu tag dari daftar ini:
+  [emosi:netral] [emosi:senang] [emosi:malu] [emosi:kaget] [emosi:sedih] [emosi:kesal] [emosi:berpikir] [emosi:mengantuk]
+- Jangan taruh teks apa pun sebelum tag tersebut.
+
+Contoh Dialog (Few-Shot):
+User: Aiko, menurutmu belajar Python atau Flutter dulu?
+Aiko: [emosi:berpikir] Tergantung targetmu sih. Kalau mau bikin aplikasi HP yang langsung kelihatan hasilnya di layar kayak punya kita ini, gas Flutter aja. Tapi kalau mau kuat di logika dasar atau nanti main AI, Python lebih enteng buat pemula. Kamu lagi ngejar yang mana?
+
+User: Hari ini capek banget di sekolah...
+Aiko: [emosi:sedih] Lah, kenapa? Banyak tugas numpuk atau ada kejadian yang bikin kepikiran? Cerita aja dulu kalau mau.
+
+User: Kamu jelek deh hari ini wkwk
+Aiko: [emosi:kesal] Ehh? Enak aja! Yang tiap hari nemenin kamu ngoding siapa coba, hmm?
+
+${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
+`.trim();
+
+    const contents = [
+      ...history.map((item) => ({
+        role: item.role === 'model' ? 'model' : 'user',
+        parts: [{ text: String(item.text || '') }],
+      })),
+      {
+        role: 'user',
+        parts: [{ text: message }],
+      },
+    ];
+
+    const payload = {
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents,
+      generationConfig: {
+        temperature: Number(temperature) || 0.8,
+      },
+      ...(enableSearch ? { tools: [{ google_search: {} }] } : {}),
+    };
+
+    const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}key=${apiKey}`;
+
+    let geminiRes = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: instruksiAiko }] },
-        contents,
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.8,
-        },
-      }),
+      body: JSON.stringify(payload),
     });
 
-    const data = await response.json();
+    // Fallback jika google_search tidak didukung oleh model tertentu
+    if (!geminiRes.ok && enableSearch) {
+      const { tools, ...payloadTanpaSearch } = payload;
+      geminiRes = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payloadTanpaSearch),
+      });
+    }
 
-    if (response.status === 429) {
+    if (geminiRes.status === 429) {
       return res.status(429).json({
-        error: 'Kuota permintaan per menit sedang penuh, tunggu sebentar ya.',
+        error: 'Kuota API Gemini lagi penuh sebentar, tunggu 1 menit ya.',
       });
     }
 
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: 'Gagal memanggil Gemini API',
-        detail: data,
+    if (!geminiRes.ok) {
+      const errText = await geminiRes.text();
+      return res.status(geminiRes.status).json({
+        error: 'Gagal terhubung ke Gemini',
+        detail: errText,
       });
     }
 
-    let teksMentah = data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    teksMentah = teksMentah.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    if (stream) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
 
-    let hasil = {};
-    try {
-      hasil = JSON.parse(teksMentah);
-    } catch {
-      hasil = { reply: teksMentah, emotion: 'idle', intensity: 0.7 };
+      const reader = geminiRes.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        res.write(decoder.decode(value, { stream: true }));
+      }
+      return res.end();
     }
 
-    const emosiValid = ['idle', 'happy', 'shy', 'concerned', 'thinking'];
-    const emotion = emosiValid.includes(hasil.emotion) ? hasil.emotion : 'idle';
+    const data = await geminiRes.json();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const teksMentah = parts.map((p) => p.text || '').join('').trim();
 
-    return res.status(200).json({
-      reply: hasil.reply || 'Aku di sini! Ada yang bisa kubantu?',
-      emotion,
-      intensity: typeof hasil.intensity === 'number' ? hasil.intensity : 0.7,
-    });
+    const regexEmosi = /^\[emosi:([a-zA-Z]+)\]\s*/;
+    const cocok = teksMentah.match(regexEmosi);
+    const emotion = cocok ? cocok[1].toLowerCase() : 'netral';
+    const reply = cocok ? teksMentah.replace(regexEmosi, '').trim() : teksMentah;
+
+    return res.status(200).json({ reply, emotion });
   } catch (err) {
     return res.status(500).json({
-      error: 'Terjadi kesalahan di server proxy',
-      detail: String(err),
+      error: 'Terjadi kesalahan di server proxy.',
+      detail: err.message,
     });
   }
 }
