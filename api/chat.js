@@ -1,3 +1,41 @@
+async function cariDiTavily(query, tavilyKey) {
+  try {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key: tavilyKey,
+        query,
+        search_depth: 'basic',
+        include_answer: true,
+        max_results: 4,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!res.ok) return null;
+    const data = await res.json();
+
+    const bagian = [];
+    if (data.answer) {
+      bagian.push(`Ringkasan Cepat: ${data.answer}`);
+    }
+    if (Array.isArray(data.results)) {
+      for (const item of data.results.slice(0, 4)) {
+        bagian.push(`- ${item.title} (${item.url}): ${item.content}`);
+      }
+    }
+    return bagian.length > 0 ? bagian.join('\n') : null;
+  } catch {
+    return null;
+  }
+}
+
+function perluCariWeb(teks) {
+  const pola = /\b(berita|terbaru|terkini|sekarang|hari ini|kemarin|besok|minggu ini|bulan ini|2025|2026|harga|kurs|cuaca|skor|hasil pertandingan|rilis|update|siapa|kapan|berapa|cari|cek|search|news|latest)\b/i;
+  return pola.test(teks);
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -27,11 +65,17 @@ export default async function handler(req, res) {
       model = 'gemini-3.5-flash-lite',
       temperature = 0.8,
       stream = false,
-      enableSearch = true,
+      forceSearch = false,
     } = req.body || {};
 
     if (!message.trim()) {
       return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+    }
+
+    const tavilyKey = process.env.TAVILY_API_KEY;
+    let hasilWeb = null;
+    if (tavilyKey && (forceSearch || perluCariWeb(message))) {
+      hasilWeb = await cariDiTavily(message, tavilyKey);
     }
 
     const aturanGaya = {
@@ -42,7 +86,7 @@ export default async function handler(req, res) {
 
     const aturanPanjang = {
       singkat: 'Jawab ringkas dan padat (1-3 kalimat, kecuali jika diminta menulis kode).',
-      normal: 'Obrolan santai dijawab 1-3 kalimat. Penjelasan teknis, diskusi, atau berita boleh panjang dan jelas.',
+      normal: 'Obrolan santai dijawab 1-3 kalimat. Penjelasan teknis, diskusi mendalam, atau rangkuman berita boleh panjang dan jelas.',
       panjang: 'Berikan penjelasan mendalam, detail, dan terstruktur dengan contoh nyata.',
     }[length] || '';
 
@@ -64,7 +108,7 @@ Aturan Kepribadian & Diskusi:
 Aturan Anti-Slop & Anti-Ngarang (WAJIB):
 - DILARANG membuka balasan dengan "Tentu!", "Baik!", "Siap!", atau memuji berlebihan seperti "Pertanyaan yang sangat bagus!".
 - DILARANG menutup balasan dengan kalimat klise seperti "Ada lagi yang bisa kubantu?".
-- Jika ditanya berita terbaru, fakta terkini, atau hal yang butuh kepastian waktu nyata, langsung gunakan alat pencarian Google yang tersedia dan rangkum hasilnya dalam satu jawaban utuh (jangan bilang "sebentar aku cek dulu"). Jika tetap tidak ditemukan, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
+- Jika disertakan blok [Hasil Pencarian Web Terbaru], gunakan fakta dari blok tersebut untuk menjawab secara akurat dan sebutkan poin pentingnya. Jika tidak ada data pencarian dan kamu tidak yakin soal info terkini, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
 
 Format Tag Emosi (WAJIB):
 - Awali SETIAP balasan dengan tepat satu tag dari daftar ini:
@@ -84,6 +128,10 @@ Aiko: [emosi:kesal] Ehh? Enak aja! Yang tiap hari nemenin kamu ngoding siapa cob
 ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 `.trim();
 
+    const pesanUserFinal = hasilWeb
+      ? `${message}\n\n[Hasil Pencarian Web Terbaru]:\n${hasilWeb}`
+      : message;
+
     const contents = [
       ...history.map((item) => ({
         role: item.role === 'model' ? 'model' : 'user',
@@ -91,7 +139,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       })),
       {
         role: 'user',
-        parts: [{ text: message }],
+        parts: [{ text: pesanUserFinal }],
       },
     ];
 
@@ -101,32 +149,16 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       generationConfig: {
         temperature: Number(temperature) || 0.8,
       },
-      ...(enableSearch ? { tools: [{ google_search: {} }] } : {}),
     };
 
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${action}key=${apiKey}`;
 
-    let geminiRes = await fetch(url, {
+    const geminiRes = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-
-    let usedSearch = enableSearch;
-    let searchError = null;
-
-    // Fallback jika google_search tidak didukung oleh model tertentu
-    if (!geminiRes.ok && enableSearch) {
-      usedSearch = false;
-      searchError = await geminiRes.text();
-      const { tools, ...payloadTanpaSearch } = payload;
-      geminiRes = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payloadTanpaSearch),
-      });
-    }
 
     if (geminiRes.status === 429) {
       return res.status(429).json({
@@ -158,17 +190,19 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
     }
 
     const data = await geminiRes.json();
-    const candidate = data?.candidates?.[0];
-    const parts = candidate?.content?.parts || [];
+    const parts = data?.candidates?.[0]?.content?.parts || [];
     const teksMentah = parts.map((p) => p.text || '').join('').trim();
 
     const regexEmosi = /^\[emosi:([a-zA-Z]+)\]\s*/;
     const cocok = teksMentah.match(regexEmosi);
     const emotion = cocok ? cocok[1].toLowerCase() : 'netral';
     const reply = cocok ? teksMentah.replace(regexEmosi, '').trim() : teksMentah;
-    const webQueries = candidate?.groundingMetadata?.webSearchQueries || [];
 
-    return res.status(200).json({ reply, emotion, usedSearch, webQueries, searchError });
+    return res.status(200).json({
+      reply,
+      emotion,
+      usedSearch: Boolean(hasilWeb),
+    });
   } catch (err) {
     return res.status(500).json({
       error: 'Terjadi kesalahan di server proxy.',
