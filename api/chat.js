@@ -1,6 +1,9 @@
+const TAVILY_URL = 'https://' + 'api.tavily.com/search';
+const GEMINI_BASE = 'https://' + 'generativelanguage.googleapis.com/v1beta/models/';
+
 async function cariDiTavily(query, tavilyKey) {
   try {
-    const res = await fetch('https://api.tavily.com/search', {
+    const res = await fetch(TAVILY_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -106,7 +109,7 @@ Percakapan Terbaru:
 ${transkrip}
 `.trim();
 
-      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:generateContent?key=${apiKey}`;
+      const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + apiKey;
       const gRes = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -149,7 +152,7 @@ Percakapan untuk diringkas:
 ${transkrip}
 `.trim();
 
-      const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:generateContent?key=${apiKey}`;
+      const url = GEMINI_BASE + encodeURIComponent(model) + ':generateContent?key=' + apiKey;
       const gRes = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -261,7 +264,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
     };
 
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
-    const url = `[https://generativelanguage.googleapis.com/v1beta/models/$](https://generativelanguage.googleapis.com/v1beta/models/$){encodeURIComponent(model)}:${action}key=${apiKey}`;
+    const url = GEMINI_BASE + encodeURIComponent(model) + ':' + action + 'key=' + apiKey;
 
     const geminiRes = await fetch(url, {
       method: 'POST',
