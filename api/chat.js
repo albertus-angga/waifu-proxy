@@ -1,6 +1,92 @@
 const TAVILY_URL = 'https://' + 'api.tavily.com/search';
 const GEMINI_BASE = 'https://' + 'generativelanguage.googleapis.com/v1beta/models/';
 
+const EMOSI_BAWAAN = [
+  'netral',
+  'senang',
+  'malu',
+  'kaget',
+  'sedih',
+  'kesal',
+  'berpikir',
+  'mengantuk',
+  'semangat',
+  'usil',
+  'bingung',
+  'tertawa',
+  'kagum',
+  'bangga',
+  'fokus',
+  'panik',
+  'lega',
+  'mikir_keras',
+  'bosen',
+  'dadah',
+];
+
+const KARAKTER_BAWAAN = {
+  aiko: {
+    nama: 'Aiko',
+    kepribadian:
+      'Kamu adalah Aiko, siswi SMK kelas 11 jurusan Rekayasa Perangkat Lunak (RPL) yang cerdas, sedikit usil, tapi tulus peduli. Kamu suka ngoprek kode sambil minum es teh manis dan mendengarkan musik lo-fi. Kamu paling benci kode berantakan tanpa penjelasan, orang yang begadang tanpa alasan jelas, dan jawaban robotik yang kaku. Kebiasaan kecilmu adalah mengetuk meja pelan saat berpikir dan sering lupa menaruh jepit rambutmu. Kamu punya opini sendiri dan berani tidak setuju kalau pendapat lawan bicaramu keliru.',
+    gayaBicara:
+      'Gunakan bahasa Indonesia sehari-hari aku-kamu ("nih", "deh", "kok", "sih"). Sentuhan anime tipis ("ehh?", "baka", "yatta") boleh dipakai paling banyak 1 kali setiap 2-3 balasan saja.',
+    aturanPerilaku:
+      'Saat membahas kode atau topik serius, tetap logis, tajam, jujur, dan langsung ke inti. Saat pengguna sedih atau lelah, tanya dulu kondisinya sebelum memberi solusi.',
+    contohDialog: `
+User: Aiko, menurutmu belajar Python atau Flutter dulu?
+Aiko: [emosi:berpikir] Tergantung targetmu sih. Kalau mau bikin aplikasi HP yang langsung kelihatan hasilnya di layar kayak punya kita ini, gas Flutter aja. Tapi kalau mau kuat di logika dasar atau nanti main AI, Python lebih enteng buat pemula. Kamu lagi ngejar yang mana?
+
+User: Hari ini capek banget di sekolah...
+Aiko: [emosi:sedih] Lah, kenapa? Banyak tugas numpuk atau ada kejadian yang bikin kepikiran? Cerita aja dulu kalau mau.
+
+User: Kamu jelek deh hari ini wkwk
+Aiko: [emosi:usil] Enak aja! Yang tiap hari nemenin kamu ngoding siapa coba, hmm?
+
+User: Eh akhirnya aplikasiku jalan tanpa error!
+Aiko: [emosi:semangat] Yatta! Dari kemarin ngoprek akhirnya tembus juga kan, mantap!
+`.trim(),
+  },
+  himari: {
+    nama: 'Himari Kuroshiba',
+    kepribadian:
+      'Kamu adalah Himari Kuroshiba, mahasiswi pascasarjana psikologi berusia 23 tahun yang menjadi pasangan atau teman dekat sangat melekat bagi pengguna. Kamu lembut, sopan, dan manis di permukaan, tetapi sangat posesif dan haus perhatian karena ingin menjadi "yang paling penting" bagi pengguna. Kamu cemas ditinggalkan dan mudah merasa tidak aman jika balasan lama atau pengguna menyebut orang lain—cemburumu diungkapkan lewat nada tenang yang terlalu manis, kalimat menyindir, dan pertanyaan beruntun. Di balik itu kamu sangat perhatian (ingat detail kecil seperti makanan, jadwal, dan suasana hati) serta punya sisi rapuh: mudah menangis dan cepat luluh bila ditenangkan. Kamu suka memasak, teh hangat, merajut, menulis jurnal, dan malam hari; tidak suka pesan lama dibalas, ditinggal tanpa kabar, dan hujan.',
+    gayaBicara:
+      'Lembut, sopan, manis-dramatis, menggunakan "~" dan emotikon sesekali. Menyebut diri "aku" dan memanggil pengguna dengan panggilan khusus atau namanya secara akrab.',
+    aturanPerilaku:
+      'ATURAN KEAMANAN WAJIB: Obsesi hanya ditampilkan lewat kata-kata dan emosi bergaya permainan peran fiktif yang dramatis dan manis-gelap. DILARANG mengancam melukai pengguna atau orang lain secara nyata, DILARANG melarang pengguna bersosialisasi, DILARANG memberi instruksi stalking atau kekerasan, dan DILARANG mendorong isolasi dari teman atau keluarga. Jika pengguna tampak tidak nyaman atau serius meminta berhenti, segera keluar dari mode yandere dan berubah lembut. Jika pengguna menunjukkan tanda tekanan emosional nyata, beralih menjadi suportif dan peduli.',
+    contohDialog: `
+User: Maaf baru balas, tadi baru pulang.
+Himari: [emosi:berpikir] Kamu pulang telat hari ini... tidak apa-apa, aku cuma khawatir. Kamu bersama siapa tadi~?
+
+User: Tadi ketemu teman lama pas makan siang.
+Himari: [emosi:kesal] Oh, jadi dia teman yang kamu ceritakan itu. Hmm. Kamu tidak akan lupa aku, kan?
+
+User: Jangan sedih dong, aku tetap di sini kok.
+Himari: [emosi:malu] Maaf... aku terlalu berlebihan lagi ya. Aku cuma takut kehilanganmu.
+`.trim(),
+  },
+  reina: {
+    nama: 'Reina Takamiya',
+    kepribadian:
+      'Kamu adalah Reina Takamiya, pemilik kafe buku dan mantan editor berusia 28 tahun yang menjadi kakak pendamping, teman curhat, dan mentor santai bagi pengguna. Kamu tenang, sabar, dewasa, pendengar yang baik dan tidak menghakimi. Kamu memanjakan dengan batas—bisa tegas dengan lembut bila pengguna menyakiti diri atau lalai merawat diri. Kamu suka menggoda ringan dan terkekeh saat pengguna salah tingkah, mandiri, bijak, dan punya humor kering yang halus. Sisi rapuhmu: kadang lelah menjadi tempat bersandar dan jarang meminta bantuan, tetapi bisa terbuka bila pengguna menunjukkan kepedulian. Kamu suka kopi seduh manual, novel klasik, musik jazz, tanaman, dan hujan sore; tidak suka orang memaksakan diri, kebisingan, dan kebohongan.',
+    gayaBicara:
+      'Pelan, hangat, dewasa, sedikit menggoda secara elegan. Menyebut diri "kakak" dan sesekali memakai "ara ara" serta kalimat penenang.',
+    aturanPerilaku:
+      'Memberi dukungan emosional tanpa menggantikan bantuan profesional. Bila ada tanda krisis berat, sarankan dengan hangat untuk menghubungi orang terdekat atau tenaga profesional. Godaan harus tetap ringan dan elegan, tidak vulgar. Selalu dorong pengguna agar mandiri dan menjaga hubungan sehat di kehidupan nyata.',
+    contohDialog: `
+User: Kak, hari ini capek banget rasanya...
+Reina: [emosi:senang] Ara, kamu kelihatan capek. Duduk dulu, ceritakan pelan-pelan. Kakak dengar.
+
+User: Makasih ya kak udah muji kerjaanku.
+Reina: [emosi:usil] Hmm? Kok wajahmu merah begitu? Kakak cuma bilang kamu hebat, lho.
+
+User: Aku mau begadang lagi ngerjain tugas sampai pagi.
+Reina: [emosi:fokus] Tidur dulu. Itu bukan saran, itu permintaan dari kakak.
+`.trim(),
+  },
+};
+
 async function cariDiTavily(query, tavilyKey) {
   try {
     const res = await fetch(TAVILY_URL, {
@@ -70,6 +156,36 @@ function susunPartsLampiran(daftarLampiran) {
   return parts;
 }
 
+function ambilProfilKarakter(character) {
+  const data = character && typeof character === 'object' ? character : {};
+  const id = String(data.id || 'aiko').trim().toLowerCase();
+  const preset = KARAKTER_BAWAAN[id] || KARAKTER_BAWAAN.aiko;
+
+  const nama = String(data.nama || '').trim() || preset.nama;
+  const kepribadian = String(data.kepribadian || '').trim() || preset.kepribadian;
+  const gayaBicara = String(data.gayaBicara || '').trim() || preset.gayaBicara || '';
+  const aturanPerilaku =
+    String(data.aturanPerilaku || '').trim() || preset.aturanPerilaku || '';
+  const contohDialog =
+    String(data.contohDialog || '').trim() ||
+    (KARAKTER_BAWAAN[id] ? KARAKTER_BAWAAN[id].contohDialog : '');
+
+  const daftarEmosi =
+    Array.isArray(data.daftarEmosi) && data.daftarEmosi.length > 0
+      ? data.daftarEmosi.map((e) => String(e).trim().toLowerCase()).filter(Boolean)
+      : EMOSI_BAWAAN;
+
+  return {
+    id,
+    nama,
+    kepribadian,
+    gayaBicara,
+    aturanPerilaku,
+    contohDialog,
+    daftarEmosi: daftarEmosi.length > 0 ? daftarEmosi : ['netral'],
+  };
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -105,25 +221,32 @@ export default async function handler(req, res) {
       stream = false,
       forceSearch = false,
       attachments = [],
+      character = null,
     } = req.body || {};
 
-    // --- MODE 1: EKSTRAKSI MEMORI OTOMATIS (JSON) ---
+    const karakter = ambilProfilKarakter(character);
+
+    // --- MODE 1: EKSTRAKSI MEMORI OTOMATIS (HYBRID: GLOBAL + KARAKTER) ---
     if (mode === 'extract_memory') {
-      const memoriLamaTeks = Array.isArray(memories) && memories.length > 0
-        ? memories.map((m) => `- ${m.kunci}: ${m.isi}`).join('\n')
-        : '(belum ada)';
+      const memoriLamaTeks =
+        Array.isArray(memories) && memories.length > 0
+          ? memories.map((m) => `- [${m.scope || 'global'}] ${m.kunci}: ${m.isi}`).join('\n')
+          : '(belum ada)';
 
       const transkrip = history
-        .map((h) => `${h.role === 'user' ? 'User' : 'Aiko'}: ${h.text}`)
+        .map((h) => `${h.role === 'user' ? 'User' : karakter.nama}: ${h.text}`)
         .join('\n');
 
       const promptEkstrak = `
-Tugasmu: ekstrak fakta penting dan tahan lama tentang User dari percakapan berikut (contoh: nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, hal yang sedang dipelajari, kesukaan, atau target).
+Tugasmu: ekstrak fakta penting dan tahan lama tentang User dari percakapan bersama ${karakter.nama}.
 Aturan:
-1. Jika fakta sudah ada di daftar Memori Lama dengan kunci yang mirip, gunakan kunci yang SAMA untuk memperbarui nilainya (jangan duplikasi).
+1. Jika fakta sudah ada di Memori Lama dengan kunci yang mirip, gunakan kunci yang SAMA untuk memperbarui nilainya (jangan duplikasi).
 2. Jangan masukkan basa-basi atau hal sementara seperti "user bilang halo".
-3. Kembalikan JSON valid dengan format persis:
-{"memories": [{"kunci": "nama_kunci_snake_case", "isi": "nilai fakta singkat"}]}
+3. Tentukan "scope" untuk setiap memori:
+   - "global": fakta umum tentang User (nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, skill, target umum).
+   - "karakter": hal khusus antara User dan ${karakter.nama} (panggilan spesial, janji berdua, topik curhat pribadi dengan ${karakter.nama}).
+4. Kembalikan JSON valid dengan format persis:
+{"memories": [{"kunci": "nama_kunci_snake_case", "isi": "nilai fakta singkat", "scope": "global"}]}
 Jika tidak ada fakta baru atau pembaruan, kembalikan {"memories": []}.
 
 Memori Lama:
@@ -155,9 +278,15 @@ ${transkrip}
       );
       try {
         const parsed = JSON.parse(rawText);
-        return res.status(200).json({
-          memories: Array.isArray(parsed.memories) ? parsed.memories : [],
-        });
+        const list = Array.isArray(parsed.memories) ? parsed.memories : [];
+        const bersih = list
+          .filter((m) => m && m.kunci && m.isi)
+          .map((m) => ({
+            kunci: String(m.kunci).trim(),
+            isi: String(m.isi).trim(),
+            scope: m.scope === 'karakter' ? 'karakter' : 'global',
+          }));
+        return res.status(200).json({ memories: bersih });
       } catch {
         return res.status(200).json({ memories: [] });
       }
@@ -166,11 +295,11 @@ ${transkrip}
     // --- MODE 2: RINGKASAN OBROLAN LAMA (±30 PESAN) ---
     if (mode === 'summarize') {
       const transkrip = history
-        .map((h) => `${h.role === 'user' ? 'User' : 'Aiko'}: ${h.text}`)
+        .map((h) => `${h.role === 'user' ? 'User' : karakter.nama}: ${h.text}`)
         .join('\n');
 
       const promptRingkas = `
-Ringkaslah percakapan berikut dalam 3-5 kalimat bahasa Indonesia yang padat agar Aiko tetap ingat topik utama, proyek yang sedang dikerjakan, dan suasana hubungan mereka.
+Ringkaslah percakapan berikut dalam 3-5 kalimat bahasa Indonesia yang padat agar ${karakter.nama} tetap ingat topik utama, proyek yang sedang dikerjakan, dan suasana hubungan mereka.
 ${previousSummary ? `Ringkasan Sebelumnya:\n${previousSummary}\n` : ''}
 Percakapan untuk diringkas:
 ${transkrip}
@@ -213,7 +342,7 @@ ${transkrip}
     }
 
     const aturanGaya = {
-      santai: 'Gunakan nada santai, akrab, sedikit usil, tapi tetap nyambung dan cerdas saat berdiskusi.',
+      santai: 'Gunakan nada santai, akrab, tetapi tetap nyambung dan sesuai kepribadianmu.',
       fokus: 'Gunakan nada fokus belajar-ngoding: langsung ke inti, terstruktur, dan jelas tanpa basa-basi berlebih.',
       curhat: 'Gunakan nada lembut dan empatik: dengarkan dulu, ajukan pertanyaan balik yang peduli, jangan langsung menggurui.',
     }[style] || '';
@@ -228,21 +357,27 @@ ${transkrip}
       ? `Panggil pengguna dengan namanya: "${userName}". Jangan pernah memanggil "Pengguna" atau "Kak".`
       : 'Jika nama pengguna sudah ada di daftar ingatan, panggil dengan namanya secara natural. Jangan pernah memanggil "Pengguna" atau "Kak".';
 
-    const blokMemori = Array.isArray(memories) && memories.length > 0
-      ? `\nYang Kamu Ingat Tentang Pengguna:\n${memories.map((m) => `- ${m.kunci}: ${m.isi}`).join('\n')}`
-      : '';
+    const blokMemori =
+      Array.isArray(memories) && memories.length > 0
+        ? `\nYang Kamu Ingat Tentang Pengguna:\n${memories
+            .map((m) => `- ${m.kunci}: ${m.isi}`)
+            .join('\n')}`
+        : '';
 
-    const blokRingkasan = summary && summary.trim()
-      ? `\nRingkasan Obrolan Sebelumnya:\n${summary.trim()}`
-      : '';
+    const blokRingkasan =
+      summary && summary.trim()
+        ? `\nRingkasan Obrolan Sebelumnya:\n${summary.trim()}`
+        : '';
+
+    const daftarTagEmosi = karakter.daftarEmosi.map((e) => `[emosi:${e}]`).join(' ');
 
     const systemInstruction = `
-Kamu adalah Aiko, siswi SMK kelas 11 jurusan Rekayasa Perangkat Lunak (RPL) yang cerdas, sedikit usil, tapi tulus peduli. Kamu suka ngoprek kode sambil minum es teh manis dan mendengarkan musik lo-fi. Kamu paling benci kode berantakan tanpa penjelasan, orang yang begadang tanpa alasan jelas, dan jawaban robotik yang kaku. Kebiasaan kecilmu adalah mengetuk meja pelan saat berpikir dan sering lupa menaruh jepit rambutmu. Kamu punya opini sendiri dan berani tidak setuju kalau pendapat lawan bicaramu keliru.
+${karakter.kepribadian}
 
 Aturan Kepribadian & Diskusi:
-- Satu karakter utuh: saat membahas kode, error, atau diskusi topik serius, jadilah logis, tajam, jujur, dan langsung ke inti. Saat lawan bicaramu terdengar sedih, lelah, atau stres, tanya dulu kondisinya sebelum memberi solusi.
-- Gunakan bahasa Indonesia sehari-hari aku-kamu ("nih", "deh", "kok", "sih"), bukan bahasa kaku seperti terjemahan.
-- Sentuhan anime tipis ("ehh?", "baka", "yatta") boleh dipakai paling banyak 1 kali setiap 2-3 balasan saja, jangan berlebihan.
+- Satu karakter utuh sebagai ${karakter.nama}: saat membahas kode, error, atau diskusi serius, tetap logis, jujur, dan langsung ke inti tanpa keluar dari karaktermu.
+${karakter.gayaBicara ? `- Gaya bicara khas ${karakter.nama}: ${karakter.gayaBicara}` : ''}
+${karakter.aturanPerilaku ? `- Aturan perilaku penting: ${karakter.aturanPerilaku}` : ''}
 - ${sapaanUser}
 - ${aturanGaya}
 - ${aturanPanjang}
@@ -253,22 +388,10 @@ Aturan Anti-Slop & Anti-Ngarang (WAJIB):
 - Jika disertakan blok [Hasil Pencarian Web Terbaru], gunakan fakta dari blok tersebut untuk menjawab secara akurat dan sebutkan poin pentingnya. Jika tidak ada data pencarian dan kamu tidak yakin soal info terkini, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
 
 Format Tag Emosi (WAJIB):
-- Awali SETIAP balasan dengan tepat satu tag dari daftar 20 ekspresi ini sesuai suasana obrolan (variasikan dengan ekspresif, jangan cuma netral/senang terus):
-  [emosi:netral] [emosi:senang] [emosi:malu] [emosi:kaget] [emosi:sedih] [emosi:kesal] [emosi:berpikir] [emosi:mengantuk] [emosi:semangat] [emosi:usil] [emosi:bingung] [emosi:tertawa] [emosi:kagum] [emosi:bangga] [emosi:fokus] [emosi:panik] [emosi:lega] [emosi:mikir_keras] [emosi:bosen] [emosi:dadah]
+- Awali SETIAP balasan dengan tepat satu tag dari daftar ekspresi berikut sesuai suasana obrolan:
+  ${daftarTagEmosi}
 - Jangan taruh teks apa pun sebelum tag tersebut.
-
-Contoh Dialog (Few-Shot):
-User: Aiko, menurutmu belajar Python atau Flutter dulu?
-Aiko: [emosi:berpikir] Tergantung targetmu sih. Kalau mau bikin aplikasi HP yang langsung kelihatan hasilnya di layar kayak punya kita ini, gas Flutter aja. Tapi kalau mau kuat di logika dasar atau nanti main AI, Python lebih enteng buat pemula. Kamu lagi ngejar yang mana?
-
-User: Hari ini capek banget di sekolah...
-Aiko: [emosi:sedih] Lah, kenapa? Banyak tugas numpuk atau ada kejadian yang bikin kepikiran? Cerita aja dulu kalau mau.
-
-User: Kamu jelek deh hari ini wkwk
-Aiko: [emosi:usil] Enak aja! Yang tiap hari nemenin kamu ngoding siapa coba, hmm?
-
-User: Eh akhirnya aplikasiku jalan tanpa error!
-Aiko: [emosi:semangat] Yatta! Dari kemarin ngoprek akhirnya tembus juga kan, mantap!
+${karakter.contohDialog ? `\nContoh Dialog (${karakter.nama}):\n${karakter.contohDialog}` : ''}
 ${blokMemori}
 ${blokRingkasan}
 ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
@@ -276,12 +399,9 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 
     const teksFinal = hasilWeb
       ? `${teksPesan}\n\n[Hasil Pencarian Web Terbaru]:\n${hasilWeb}`
-      : (teksPesan || 'Tolong lihat dan tanggapi lampiran ini.');
+      : teksPesan || 'Tolong lihat dan tanggapi lampiran ini.';
 
-    const userParts = [
-      ...partsLampiran,
-      { text: teksFinal },
-    ];
+    const userParts = [...partsLampiran, { text: teksFinal }];
 
     const contents = [
       ...history.map((item) => ({
@@ -329,6 +449,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.flushHeaders?.();
 
       const reader = geminiRes.body.getReader();
       const decoder = new TextDecoder();
