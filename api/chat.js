@@ -47,6 +47,29 @@ function bersihkanJsonFence(teks) {
     .trim();
 }
 
+function susunPartsLampiran(daftarLampiran) {
+  const parts = [];
+  for (const item of daftarLampiran) {
+    if (!item || typeof item !== 'object') continue;
+    const namaFile = String(item.name || 'lampiran');
+    const mimeType = String(item.mimeType || 'application/octet-stream');
+
+    if (typeof item.textContent === 'string' && item.textContent.trim().length > 0) {
+      parts.push({
+        text: `[Lampiran Dokumen: ${namaFile}]\n\`\`\`\n${item.textContent}\n\`\`\``,
+      });
+    } else if (typeof item.data === 'string' && item.data.length > 0) {
+      parts.push({
+        inlineData: {
+          mimeType,
+          data: item.data,
+        },
+      });
+    }
+  }
+  return parts;
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -81,6 +104,7 @@ export default async function handler(req, res) {
       temperature = 0.8,
       stream = false,
       forceSearch = false,
+      attachments = [],
     } = req.body || {};
 
     // --- MODE 1: EKSTRAKSI MEMORI OTOMATIS (JSON) ---
@@ -171,14 +195,21 @@ ${transkrip}
     }
 
     // --- MODE 3: CHAT UTAMA ---
-    if (!message.trim()) {
-      return res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
+    const teksPesan = String(message || '').trim();
+    const daftarLampiran = Array.isArray(attachments) ? attachments : [];
+    if (!teksPesan && daftarLampiran.length === 0) {
+      return res.status(400).json({ error: 'Pesan atau lampiran tidak boleh kosong.' });
+    }
+
+    const partsLampiran = susunPartsLampiran(daftarLampiran);
+    if (!teksPesan && partsLampiran.length === 0) {
+      return res.status(400).json({ error: 'Format lampiran tidak valid atau kosong.' });
     }
 
     const tavilyKey = process.env.TAVILY_API_KEY;
     let hasilWeb = null;
-    if (tavilyKey && (forceSearch || perluCariWeb(message))) {
-      hasilWeb = await cariDiTavily(message, tavilyKey);
+    if (tavilyKey && teksPesan && (forceSearch || perluCariWeb(teksPesan))) {
+      hasilWeb = await cariDiTavily(teksPesan, tavilyKey);
     }
 
     const aturanGaya = {
@@ -243,9 +274,14 @@ ${blokRingkasan}
 ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 `.trim();
 
-    const pesanUserFinal = hasilWeb
-      ? `${message}\n\n[Hasil Pencarian Web Terbaru]:\n${hasilWeb}`
-      : message;
+    const teksFinal = hasilWeb
+      ? `${teksPesan}\n\n[Hasil Pencarian Web Terbaru]:\n${hasilWeb}`
+      : (teksPesan || 'Tolong lihat dan tanggapi lampiran ini.');
+
+    const userParts = [
+      ...partsLampiran,
+      { text: teksFinal },
+    ];
 
     const contents = [
       ...history.map((item) => ({
@@ -254,7 +290,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       })),
       {
         role: 'user',
-        parts: [{ text: pesanUserFinal }],
+        parts: userParts,
       },
     ];
 
