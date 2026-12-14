@@ -39,7 +39,38 @@ async function ambilOembed(videoId) {
   }
 }
 
-async function ambilTranskrip(videoId) {
+async function ambilTracksInnertube(videoId) {
+  try {
+    const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip',
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: 'ANDROID',
+            clientVersion: '20.10.38',
+            hl: 'id',
+            gl: 'ID',
+          },
+        },
+        videoId,
+      }),
+      signal: AbortSignal.timeout(7000),
+    });
+
+    if (!res.ok) return [];
+    const data = await res.json();
+    const tracks = data?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    return Array.isArray(tracks) ? tracks : [];
+  } catch {
+    return [];
+  }
+}
+
+async function ambilTracksHtml(videoId) {
   try {
     const res = await fetch(`https://www.youtube.com/watch?v=${videoId}&hl=id`, {
       headers: {
@@ -47,17 +78,27 @@ async function ambilTranskrip(videoId) {
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
         'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7',
       },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(7000),
     });
 
     if (!res.ok) return [];
     const html = await res.text();
-
     const cocokTracks = html.match(/"captionTracks":(\[.*?\])/);
     if (!cocokTracks || !cocokTracks[1]) return [];
-
     const tracks = JSON.parse(cocokTracks[1]);
-    if (!Array.isArray(tracks) || tracks.length === 0) return [];
+    return Array.isArray(tracks) ? tracks : [];
+  } catch {
+    return [];
+  }
+}
+
+async function ambilTranskrip(videoId) {
+  try {
+    let tracks = await ambilTracksInnertube(videoId);
+    if (tracks.length === 0) {
+      tracks = await ambilTracksHtml(videoId);
+    }
+    if (tracks.length === 0) return [];
 
     const pilihan =
       tracks.find((t) => t.languageCode === 'id') ||
@@ -66,8 +107,10 @@ async function ambilTranskrip(videoId) {
 
     if (!pilihan || !pilihan.baseUrl) return [];
 
-    const urlJson = `${pilihan.baseUrl}&fmt=json3`;
-    const resSub = await fetch(urlJson, { signal: AbortSignal.timeout(8000) });
+    const urlObj = new URL(pilihan.baseUrl);
+    urlObj.searchParams.set('fmt', 'json3');
+
+    const resSub = await fetch(urlObj.toString(), { signal: AbortSignal.timeout(8000) });
     if (!resSub.ok) return [];
 
     const dataSub = await resSub.json();
@@ -79,11 +122,9 @@ async function ambilTranskrip(videoId) {
       const gabungan = bersihkanTeks(ev.segs.map((s) => s.utf8 || '').join(''));
       if (!gabungan) continue;
 
-      const mulaiDetik = Math.floor((ev.tStartMs || 0) / 1000);
-      const durasiDetik = Math.max(1, Math.floor((ev.dDurationMs || 3000) / 1000));
       hasil.push({
-        mulaiDetik,
-        durasiDetik,
+        mulaiDetik: Math.floor((ev.tStartMs || 0) / 1000),
+        durasiDetik: Math.max(1, Math.floor((ev.dDurationMs || 3000) / 1000)),
         teks: gabungan,
       });
     }
@@ -100,8 +141,7 @@ export default async function handler(req, res) {
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
-  const urlInput =
-    req.method === 'GET' ? req.query?.url : req.body?.url;
+  const urlInput = req.method === 'GET' ? req.query?.url : req.body?.url;
   const videoId = ekstrakVideoId(urlInput);
 
   if (!videoId) {
