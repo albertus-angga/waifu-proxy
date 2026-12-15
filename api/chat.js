@@ -1,5 +1,10 @@
 const TAVILY_URL = 'https://' + 'api.tavily.com/search';
 const GEMINI_BASE = 'https://' + 'generativelanguage.googleapis.com/v1beta/models/';
+const GEMINI_UPLOAD_URL = 'https://' + 'generativelanguage.googleapis.com/upload/v1beta/files';
+const GEMINI_FILES_BASE = 'https://' + 'generativelanguage.googleapis.com/v1beta/';
+
+const BATAS_UPLOAD_UMUM = 100 * 1024 * 1024; // 100 MB
+const BATAS_UPLOAD_PDF = 50 * 1024 * 1024; // 50 MB
 
 const EMOSI_BAWAAN = [
   'netral',
@@ -144,6 +149,13 @@ function susunPartsLampiran(daftarLampiran) {
       parts.push({
         text: `[Lampiran Dokumen: ${namaFile}]\n\`\`\`\n${item.textContent}\n\`\`\``,
       });
+    } else if (typeof item.fileUri === 'string' && item.fileUri.length > 0) {
+      parts.push({
+        fileData: {
+          mimeType,
+          fileUri: item.fileUri,
+        },
+      });
     } else if (typeof item.data === 'string' && item.data.length > 0) {
       parts.push({
         inlineData: {
@@ -222,7 +234,93 @@ export default async function handler(req, res) {
       forceSearch = false,
       attachments = [],
       character = null,
+      namaFile = 'lampiran',
+      mimeType = 'application/octet-stream',
+      ukuranByte = 0,
+      fileName = '',
     } = req.body || {};
+
+    // --- MODE BARU 1: INISIASI RESUMABLE UPLOAD GEMINI FILES API ---
+    if (mode === 'mulai_upload') {
+      const ukuranNum = Number(ukuranByte);
+      const mimeBersih = String(mimeType || 'application/octet-stream').trim();
+      const namaBersih = String(namaFile || 'lampiran').trim();
+
+      if (!Number.isFinite(ukuranNum) || ukuranNum <= 0) {
+        return res.status(400).json({ error: 'Ukuran file tidak valid.' });
+      }
+      if (mimeBersih === 'application/pdf' && ukuranNum > BATAS_UPLOAD_PDF) {
+        return res.status(400).json({ error: 'Ukuran PDF maksimal 50 MB.' });
+      }
+      if (ukuranNum > BATAS_UPLOAD_UMUM) {
+        return res.status(400).json({ error: 'Ukuran file maksimal 100 MB.' });
+      }
+
+      const initRes = await fetch(GEMINI_UPLOAD_URL, {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'X-Goog-Upload-Protocol': 'resumable',
+          'X-Goog-Upload-Command': 'start',
+          'X-Goog-Upload-Header-Content-Length': String(Math.floor(ukuranNum)),
+          'X-Goog-Upload-Header-Content-Type': mimeBersih,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ file: { display_name: namaBersih } }),
+      });
+
+      if (!initRes.ok) {
+        const errText = await initRes.text();
+        return res.status(initRes.status).json({
+          error: 'Gagal memulai sesi upload ke Gemini Files API.',
+          detail: errText,
+        });
+      }
+
+      const uploadUrl = initRes.headers.get('x-goog-upload-url');
+      if (!uploadUrl) {
+        return res.status(502).json({
+          error: 'Gemini tidak mengembalikan header x-goog-upload-url.',
+        });
+      }
+
+      return res.status(200).json({ uploadUrl });
+    }
+
+    // --- MODE BARU 2: CEK STATUS FILE (PROCESSING -> ACTIVE) ---
+    if (mode === 'cek_file') {
+      const nameBersih = String(fileName || '')
+        .trim()
+        .replace(/^https?:\/\/[^/]+\/v1beta\//, '')
+        .replace(/^\/+/, '');
+
+      if (!/^files\/[a-zA-Z0-9_-]+$/.test(nameBersih)) {
+        return res.status(400).json({ error: 'Format fileName tidak valid.' });
+      }
+
+      const statusRes = await fetch(GEMINI_FILES_BASE + nameBersih, {
+        method: 'GET',
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+      });
+
+      if (!statusRes.ok) {
+        const errText = await statusRes.text();
+        return res.status(statusRes.status).json({
+          error: 'Gagal mengecek status file di Gemini.',
+          detail: errText,
+        });
+      }
+
+      const fileData = await statusRes.json();
+      return res.status(200).json({
+        name: fileData.name || nameBersih,
+        uri: fileData.uri || '',
+        mimeType: fileData.mimeType || 'application/octet-stream',
+        state: fileData.state || 'STATE_UNSPECIFIED',
+      });
+    }
 
     const karakter = ambilProfilKarakter(character);
 
@@ -243,8 +341,8 @@ Aturan:
 1. Jika fakta sudah ada di Memori Lama dengan kunci yang mirip, gunakan kunci yang SAMA untuk memperbarui nilainya (jangan duplikasi).
 2. Jangan masukkan basa-basi atau hal sementara seperti "user bilang halo".
 3. Tentukan "scope" untuk setiap memori:
-   - "global": fakta umum tentang User (nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, skill, target umum).
-   - "karakter": hal khusus antara User dan ${karakter.nama} (panggilan spesial, janji berdua, topik curhat pribadi dengan ${karakter.nama}).
+  - "global": fakta umum tentang User (nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, skill, target umum).
+  - "karakter": hal khusus antara User dan ${karakter.nama} (panggilan spesial, janji berdua, topik curhat pribadi dengan ${karakter.nama}).
 4. Kembalikan JSON valid dengan format persis:
 {"memories": [{"kunci": "nama_kunci_snake_case", "isi": "nilai fakta singkat", "scope": "global"}]}
 Jika tidak ada fakta baru atau pembaruan, kembalikan {"memories": []}.
