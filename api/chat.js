@@ -222,7 +222,6 @@ export default async function handler(req, res) {
       forceSearch = false,
       attachments = [],
       character = null,
-      musicContext = null,
     } = req.body || {};
 
     const karakter = ambilProfilKarakter(character);
@@ -244,8 +243,8 @@ Aturan:
 1. Jika fakta sudah ada di Memori Lama dengan kunci yang mirip, gunakan kunci yang SAMA untuk memperbarui nilainya (jangan duplikasi).
 2. Jangan masukkan basa-basi atau hal sementara seperti "user bilang halo".
 3. Tentukan "scope" untuk setiap memori:
-  - "global": fakta umum tentang User (nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, skill, target umum).
-  - "karakter": hal khusus antara User dan ${karakter.nama} (panggilan spesial, janji berdua, topik curhat pribadi dengan ${karakter.nama}).
+   - "global": fakta umum tentang User (nama panggilan, hobi, sekolah/pekerjaan, perangkat HP/laptop, skill, target umum).
+   - "karakter": hal khusus antara User dan ${karakter.nama} (panggilan spesial, janji berdua, topik curhat pribadi dengan ${karakter.nama}).
 4. Kembalikan JSON valid dengan format persis:
 {"memories": [{"kunci": "nama_kunci_snake_case", "isi": "nilai fakta singkat", "scope": "global"}]}
 Jika tidak ada fakta baru atau pembaruan, kembalikan {"memories": []}.
@@ -370,24 +369,6 @@ ${transkrip}
         ? `\nRingkasan Obrolan Sebelumnya:\n${summary.trim()}`
         : '';
 
-    let blokMusik = '';
-    if (musicContext && typeof musicContext === 'object') {
-      const info = [];
-      if (musicContext.adaLagu) {
-        info.push(
-          `Musik sedang ${musicContext.sedangMain ? 'DIPUTAR' : 'DIJEDA'}: "${musicContext.judul}" (${musicContext.channel}), volume ${musicContext.volumePersen}%, popup setelan ${musicContext.popupTerbuka ? 'TERBUKA' : 'TERTUTUP'}.`
-        );
-      } else {
-        info.push('Tidak ada musik yang sedang diputar.');
-      }
-      if (musicContext.kandidatMenunggu) {
-        info.push(
-          `Kandidat lagu menunggu konfirmasi pengguna: "${musicContext.kandidatMenunggu}".`
-        );
-      }
-      blokMusik = `\nStatus Pemutar Musik Saat Ini:\n${info.join('\n')}`;
-    }
-
     const daftarTagEmosi = karakter.daftarEmosi.map((e) => `[emosi:${e}]`).join(' ');
 
     const systemInstruction = `
@@ -406,14 +387,6 @@ Aturan Anti-Slop & Anti-Ngarang (WAJIB):
 - DILARANG menutup balasan dengan kalimat klise seperti "Ada lagi yang bisa kubantu?".
 - Jika disertakan blok [Hasil Pencarian Web Terbaru], gunakan fakta dari blok tersebut untuk menjawab secara akurat dan sebutkan poin pentingnya. Jika tidak ada data pencarian dan kamu tidak yakin soal info terkini, bilang jujur bahwa kamu tidak tahu — JANGAN mengarang fakta.
 
-Aturan Fitur Putar Musik (Gunakan HANYA jika relevan):
-- Jika pengguna meminta mencari/memutar lagu baru: pastikan dulu dengan ramah dan sisipkan tepat di paling akhir balasan tag: [cari_musik: judul lagu dan artis]
-- Jika ada kandidat lagu menunggu konfirmasi dan pengguna menyetujui (bilang "iya", "putar", "oke", "benar"): jawab singkat dan sisipkan di paling akhir balasan: [putar_musik]
-- Jika ada kandidat lagu menunggu konfirmasi dan pengguna menolak ("bukan", "batal", "salah"): jawab ramah dan sisipkan di paling akhir balasan: [batal_musik]
-- Jika musik sedang aktif dan pengguna meminta kontrol, sisipkan salah satu tag ini di paling akhir balasan:
-  [kontrol_musik: pause] | [kontrol_musik: lanjut] | [kontrol_musik: stop] | [kontrol_musik: volume_ANGKA] (0-100) | [kontrol_musik: tutup_popup] | [kontrol_musik: buka_popup]
-- Jangan menuliskan tag musik jika pengguna tidak membahas pemutaran musik.
-
 Format Tag Emosi (WAJIB):
 - Awali SETIAP balasan dengan tepat satu tag dari daftar ekspresi berikut sesuai suasana obrolan:
   ${daftarTagEmosi}
@@ -421,7 +394,6 @@ Format Tag Emosi (WAJIB):
 ${karakter.contohDialog ? `\nContoh Dialog (${karakter.nama}):\n${karakter.contohDialog}` : ''}
 ${blokMemori}
 ${blokRingkasan}
-${blokMusik}
 ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 `.trim();
 
