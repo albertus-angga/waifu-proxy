@@ -12,10 +12,20 @@ const BATAS_TOKEN_KELUARAN = {
   panjang: 2048,
 };
 
+// Token thinking ikut dihitung dalam maxOutputTokens; model dengan thinking
+// LOW butuh ruang ekstra agar jawaban utama tidak terpotong.
+const FLOOR_TOKEN_BERPIRKIR_LOW = {
+  singkat: 640,
+  normal: 768,
+  panjang: 2048,
+};
+
 const BATAS_PESAN_RIWAYAT = 48;
 const BATAS_KARAKTER_PESAN = 4000;
 const BATAS_WAKTU_GEMINI = 55000;
+const BATAS_TUNGGU_PERTAMA = 18000;
 const BATAS_WAKTU_TAVILY = 2500;
+const MODEL_FALLBACK = 'gemini-3.5-flash-lite';
 
 const cacheStrategiModel = new Map();
 
@@ -174,8 +184,138 @@ function ambilKonfigurasiBerpikir(model) {
   return null;
 }
 
-function ambilBatasTokenKeluaran(length) {
-  return BATAS_TOKEN_KELUARAN[length] || BATAS_TOKEN_KELUARAN.normal;
+function ambilBatasTokenKeluaran(length, konfigurasiBerpikir) {
+  const kunci = BATAS_TOKEN_KELUARAN[length] ? length : 'normal';
+  const dasar = BATAS_TOKEN_KELUARAN[kunci];
+  if (konfigurasiBerpikir && konfigurasiBerpikir.thinkingLevel === 'LOW') {
+    return Math.max(dasar, FLOOR_TOKEN_BERPIRKIR_LOW[kunci] || dasar);
+  }
+  return dasar;
+}
+
+function susunKandidatKonfigurasi(suhu, batasToken, konfigurasiBerpikir) {
+  const daftar = [];
+  if (konfigurasiBerpikir) {
+    daftar.push({
+      temperature: suhu,
+      maxOutputTokens: batasToken,
+      thinkingConfig: konfigurasiBerpikir,
+    });
+  }
+  daftar.push({ temperature: suhu, maxOutputTokens: batasToken });
+  daftar.push({ maxOutputTokens: batasToken });
+  daftar.push({ temperature: suhu });
+  daftar.push(null);
+  return daftar;
+}
+
+async function panggilModelGemini({
+  model,
+  daftarKonfigurasi,
+  systemInstruction,
+  contents,
+  apiKey,
+  stream,
+  batasPertamaMs,
+  batasTotalMs,
+}) {
+  const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
+  const url = GEMINI_BASE + encodeURIComponent(model) + ':' + action + 'key=' + apiKey;
+  const kunciCache = String(model || 'default');
+  const indeksCache = cacheStrategiModel.get(kunciCache);
+  const indeksMulai =
+    Number.isInteger(indeksCache) && indeksCache < daftarKonfigurasi.length
+      ? indeksCache
+      : 0;
+  const mulai = Date.now();
+  const sisaKe = (batas) => Math.max(1000, batas - (Date.now() - mulai));
+  let errTerakhir = '';
+
+  for (let i = indeksMulai; i < daftarKonfigurasi.length; i++) {
+    const generationConfig = daftarKonfigurasi[i];
+    const payload = {
+      system_instruction: { parts: [{ text: systemInstruction }] },
+      contents,
+    };
+    if (generationConfig) payload.generationConfig = generationConfig;
+
+    const controller = new AbortController();
+    const timerAwal = setTimeout(() => controller.abort(), sisaKe(batasPertamaMs));
+
+    let resGemini;
+    try {
+      resGemini = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      clearTimeout(timerAwal);
+      if (controller.signal.aborted) {
+        return { status: 'timeout', detail: 'Batas waktu awal Gemini terlampaui.' };
+      }
+      throw err;
+    }
+    clearTimeout(timerAwal);
+
+    if (resGemini.ok) {
+      if (cacheStrategiModel.get(kunciCache) !== i) {
+        cacheStrategiModel.set(kunciCache, i);
+      }
+
+      if (!stream) {
+        const timerTotal = setTimeout(() => controller.abort(), sisaKe(batasTotalMs));
+        return { status: 'ok', geminiRes: resGemini, timerTotal };
+      }
+
+      const reader = resGemini.body.getReader();
+      const timerChunk = setTimeout(() => controller.abort(), sisaKe(batasPertamaMs));
+      let chunkPertama;
+      try {
+        chunkPertama = await reader.read();
+      } catch (err) {
+        clearTimeout(timerChunk);
+        try {
+          await reader.cancel();
+        } catch {}
+        if (controller.signal.aborted) {
+          return { status: 'timeout', detail: 'Chunk pertama Gemini terlambat.' };
+        }
+        throw err;
+      }
+      clearTimeout(timerChunk);
+
+      if (controller.signal.aborted) {
+        try {
+          await reader.cancel();
+        } catch {}
+        return { status: 'timeout', detail: 'Chunk pertama Gemini terlambat.' };
+      }
+
+      const timerTotal = setTimeout(() => controller.abort(), sisaKe(batasTotalMs));
+      return { status: 'ok', geminiRes: resGemini, reader, chunkPertama, timerTotal };
+    }
+
+    if (resGemini.status === 429) {
+      return { status: 429, detail: '' };
+    }
+
+    const errText = await resGemini.text().catch(() => '');
+    errTerakhir = errText;
+
+    if (resGemini.status === 503 || resGemini.status === 504) {
+      return { status: resGemini.status, detail: errText };
+    }
+
+    const bolehCobaKandidatLain =
+      resGemini.status === 400 && !/API key not valid/i.test(errText);
+    if (!bolehCobaKandidatLain) {
+      return { status: resGemini.status, detail: errText };
+    }
+  }
+
+  return { status: 400, detail: errTerakhir };
 }
 
 function siapkanRiwayat(history) {
@@ -574,88 +714,74 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 
     const suhu = Number(temperature);
     const suhuFinal = Number.isFinite(suhu) ? suhu : 0.8;
-    const batasToken = ambilBatasTokenKeluaran(length);
-    const konfigurasiBerpikir = ambilKonfigurasiBerpikir(model);
+    const modelUtama = String(model || MODEL_FALLBACK);
+    const konfigurasiBerpikir = ambilKonfigurasiBerpikir(modelUtama);
+    const batasToken = ambilBatasTokenKeluaran(length, konfigurasiBerpikir);
 
     // Kandidat generationConfig dari paling optimal ke paling aman.
     // Jika Gemini menolak 400 INVALID_ARGUMENT, coba kandidat berikutnya
     // lalu simpan indeks yang berhasil untuk request selanjutnya.
-    const daftarKonfigurasi = [];
-    if (konfigurasiBerpikir) {
-      daftarKonfigurasi.push({
-        temperature: suhuFinal,
-        maxOutputTokens: batasToken,
-        thinkingConfig: konfigurasiBerpikir,
+    const daftarKonfigurasi = susunKandidatKonfigurasi(
+      suhuFinal,
+      batasToken,
+      konfigurasiBerpikir,
+    );
+
+    const argumenGemini = {
+      systemInstruction,
+      contents,
+      apiKey,
+      stream,
+      batasPertamaMs: BATAS_TUNGGU_PERTAMA,
+      batasTotalMs: BATAS_WAKTU_GEMINI,
+    };
+
+    let hasil = await panggilModelGemini({
+      ...argumenGemini,
+      model: modelUtama,
+      daftarKonfigurasi,
+    });
+    let pakaiFallback = false;
+
+    const gagalUtama =
+      hasil.status === 'timeout' || hasil.status >= 500;
+    if (gagalUtama && modelUtama !== MODEL_FALLBACK) {
+      const konfigurasiLite = ambilKonfigurasiBerpikir(MODEL_FALLBACK);
+      const batasTokenLite = ambilBatasTokenKeluaran(length, konfigurasiLite);
+      const daftarKonfigurasiLite = susunKandidatKonfigurasi(
+        suhuFinal,
+        batasTokenLite,
+        konfigurasiLite,
+      );
+
+      hasil = await panggilModelGemini({
+        ...argumenGemini,
+        model: MODEL_FALLBACK,
+        daftarKonfigurasi: daftarKonfigurasiLite,
       });
-    }
-    daftarKonfigurasi.push({ temperature: suhuFinal, maxOutputTokens: batasToken });
-    daftarKonfigurasi.push({ maxOutputTokens: batasToken });
-    daftarKonfigurasi.push({ temperature: suhuFinal });
-    daftarKonfigurasi.push(null);
-
-    const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
-    const url = GEMINI_BASE + encodeURIComponent(model) + ':' + action + 'key=' + apiKey;
-
-    const kunciCache = String(model || 'default');
-    const indeksCache = cacheStrategiModel.get(kunciCache);
-    const indeksMulai =
-      Number.isInteger(indeksCache) && indeksCache < daftarKonfigurasi.length
-        ? indeksCache
-        : 0;
-
-    let geminiRes = null;
-    let errTerakhir = '';
-
-    for (let i = indeksMulai; i < daftarKonfigurasi.length; i++) {
-      const generationConfig = daftarKonfigurasi[i];
-      const payload = {
-        system_instruction: { parts: [{ text: systemInstruction }] },
-        contents,
-      };
-      if (generationConfig) {
-        payload.generationConfig = generationConfig;
-      }
-
-      const resGemini = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(BATAS_WAKTU_GEMINI),
-      });
-
-      if (resGemini.ok) {
-        geminiRes = resGemini;
-        if (cacheStrategiModel.get(kunciCache) !== i) {
-          cacheStrategiModel.set(kunciCache, i);
-        }
-        break;
-      }
-
-      if (resGemini.status === 429) {
-        return res.status(429).json({
-          error: 'Kuota API Gemini lagi penuh sebentar, tunggu 1 menit ya.',
-        });
-      }
-
-      const errText = await resGemini.text();
-      errTerakhir = errText;
-
-      // Hanya 400 karena konfigurasi yang dicoba fallback; error lain langsung diteruskan.
-      const bolehCobaKandidatLain =
-        resGemini.status === 400 && !/API key not valid/i.test(errText);
-      if (!bolehCobaKandidatLain) {
-        return res.status(resGemini.status).json({
-          error: 'Gagal terhubung ke Gemini',
-          detail: errText,
-        });
-      }
+      pakaiFallback = hasil.status === 'ok';
     }
 
-    if (!geminiRes) {
-      return res.status(400).json({
+    if (hasil.status === 429) {
+      return res.status(429).json({
+        error: 'Kuota API Gemini lagi penuh sebentar, tunggu 1 menit ya.',
+      });
+    }
+
+    if (hasil.status !== 'ok') {
+      if (hasil.status === 'timeout') {
+        return res.status(504).json({
+          error: 'Server AI terlalu lama merespons. Coba lagi atau pilih model yang lebih ringan ya.',
+        });
+      }
+      return res.status(hasil.status).json({
         error: 'Gagal terhubung ke Gemini',
-        detail: errTerakhir,
+        detail: hasil.detail || '',
       });
+    }
+
+    if (pakaiFallback) {
+      res.setHeader('X-Waifu-Fallback-Model', MODEL_FALLBACK);
     }
 
     if (stream) {
@@ -664,17 +790,36 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
-      const reader = geminiRes.body.getReader();
       const decoder = new TextDecoder();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        res.write(decoder.decode(value, { stream: true }));
+      if (pakaiFallback) {
+        res.write(`: fallback=${MODEL_FALLBACK}\n\n`);
+      }
+      try {
+        if (hasil.chunkPertama && !hasil.chunkPertama.done) {
+          if (hasil.chunkPertama.value) {
+            res.write(decoder.decode(hasil.chunkPertama.value, { stream: true }));
+          }
+          while (true) {
+            const { done, value } = await hasil.reader.read();
+            if (done) break;
+            res.write(decoder.decode(value, { stream: true }));
+          }
+        }
+      } finally {
+        clearTimeout(hasil.timerTotal);
+        try {
+          hasil.reader?.releaseLock?.();
+        } catch {}
       }
       return res.end();
     }
 
-    const data = await geminiRes.json();
+    let data;
+    try {
+      data = await hasil.geminiRes.json();
+    } finally {
+      clearTimeout(hasil.timerTotal);
+    }
     const parts = data?.candidates?.[0]?.content?.parts || [];
     const teksMentah = parts.map((p) => p.text || '').join('').trim();
 
@@ -687,6 +832,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       reply,
       emotion,
       usedSearch: Boolean(hasilWeb),
+      usedFallback: pakaiFallback,
     });
   } catch (err) {
     if (res.headersSent) {
