@@ -625,7 +625,6 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 
       if (resGemini.ok) {
         geminiRes = resGemini;
-        res.setHeader('X-Strategi-Gemini', String(i));
         if (cacheStrategiModel.get(kunciCache) !== i) {
           cacheStrategiModel.set(kunciCache, i);
         }
@@ -690,6 +689,12 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       usedSearch: Boolean(hasilWeb),
     });
   } catch (err) {
+    if (res.headersSent) {
+      try {
+        res.end();
+      } catch {}
+      return;
+    }
     if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
       return res.status(504).json({
         error: 'Server AI terlalu lama merespons. Coba lagi atau pilih model yang lebih ringan ya.',
