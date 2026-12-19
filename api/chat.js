@@ -6,6 +6,19 @@ const GEMINI_FILES_BASE = 'https://' + 'generativelanguage.googleapis.com/v1beta
 const BATAS_UPLOAD_UMUM = 100 * 1024 * 1024; // 100 MB
 const BATAS_UPLOAD_PDF = 50 * 1024 * 1024; // 50 MB
 
+const BATAS_TOKEN_KELUARAN = {
+  singkat: 256,
+  normal: 768,
+  panjang: 2048,
+};
+
+const BATAS_PESAN_RIWAYAT = 48;
+const BATAS_KARAKTER_PESAN = 4000;
+const BATAS_WAKTU_GEMINI = 55000;
+const BATAS_WAKTU_TAVILY = 2500;
+
+export const config = { maxDuration: 60 };
+
 const EMOSI_BAWAAN = [
   'netral',
   'senang',
@@ -104,7 +117,7 @@ async function cariDiTavily(query, tavilyKey) {
         include_answer: true,
         max_results: 4,
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(BATAS_WAKTU_TAVILY),
     });
 
     if (!res.ok) return null;
@@ -126,8 +139,37 @@ async function cariDiTavily(query, tavilyKey) {
 }
 
 function perluCariWeb(teks) {
-  const pola = /\b(berita|terbaru|terkini|sekarang|hari ini|kemarin|besok|minggu ini|bulan ini|2025|2026|harga|kurs|cuaca|skor|hasil pertandingan|rilis|update|siapa|kapan|berapa|cari|cek|search|news|latest)\b/i;
+  const pola =
+    /\b(berita|kabar terbaru|terbaru|terkini|headline|news|latest|rilis terbaru|update terbaru|harga (?:emas|bitcoin|saham|bbm|bensin|dolar)|kurs (?:dolar|rupiah|usd|idr)|cuaca|prakiraan cuaca|skor|hasil pertandingan|jadwal pertandingan|pertandingan|pemilu|gempa|banjir|kecelakaan|tahun 2025|tahun 2026)\b/i;
   return pola.test(teks);
+}
+
+function ambilKonfigurasiBerpikir(model) {
+  const m = String(model || '').toLowerCase();
+  const modelBerpikir = /(gemini-3|gemini-4|flash|lite|pro|hydrogen|argon)/.test(m);
+  if (!modelBerpikir) return null;
+  const butuhBudgetMinimum =
+    m.includes('pro') || m.includes('hydrogen') || m.includes('argon');
+  return { thinkingBudget: butuhBudgetMinimum ? 128 : 0 };
+}
+
+function ambilBatasTokenKeluaran(length) {
+  return BATAS_TOKEN_KELUARAN[length] || BATAS_TOKEN_KELUARAN.normal;
+}
+
+function siapkanRiwayat(history) {
+  if (!Array.isArray(history)) return [];
+  return history.slice(-BATAS_PESAN_RIWAYAT).map((item) => {
+    const data = item && typeof item === 'object' ? item : {};
+    let teks = String(data.text || '');
+    if (teks.length > BATAS_KARAKTER_PESAN) {
+      teks = teks.slice(0, BATAS_KARAKTER_PESAN) + '…[dipotong]';
+    }
+    return {
+      role: data.role === 'model' ? 'model' : 'user',
+      parts: [{ text: teks }],
+    };
+  });
 }
 
 function bersihkanJsonFence(teks) {
@@ -502,22 +544,27 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
     const userParts = [...partsLampiran, { text: teksFinal }];
 
     const contents = [
-      ...history.map((item) => ({
-        role: item.role === 'model' ? 'model' : 'user',
-        parts: [{ text: String(item.text || '') }],
-      })),
+      ...siapkanRiwayat(history),
       {
         role: 'user',
         parts: userParts,
       },
     ];
 
+    const suhu = Number(temperature);
+    const generationConfig = {
+      temperature: Number.isFinite(suhu) ? suhu : 0.8,
+      maxOutputTokens: ambilBatasTokenKeluaran(length),
+    };
+    const konfigurasiBerpikir = ambilKonfigurasiBerpikir(model);
+    if (konfigurasiBerpikir) {
+      generationConfig.thinkingConfig = konfigurasiBerpikir;
+    }
+
     const payload = {
       system_instruction: { parts: [{ text: systemInstruction }] },
       contents,
-      generationConfig: {
-        temperature: Number(temperature) || 0.8,
-      },
+      generationConfig,
     };
 
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
@@ -527,6 +574,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(BATAS_WAKTU_GEMINI),
     });
 
     if (geminiRes.status === 429) {
@@ -574,6 +622,11 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
       usedSearch: Boolean(hasilWeb),
     });
   } catch (err) {
+    if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      return res.status(504).json({
+        error: 'Server AI terlalu lama merespons. Coba lagi atau pilih model yang lebih ringan ya.',
+      });
+    }
     return res.status(500).json({
       error: 'Terjadi kesalahan di server proxy.',
       detail: err.message,
