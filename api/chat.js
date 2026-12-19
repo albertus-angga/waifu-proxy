@@ -17,6 +17,8 @@ const BATAS_KARAKTER_PESAN = 4000;
 const BATAS_WAKTU_GEMINI = 55000;
 const BATAS_WAKTU_TAVILY = 2500;
 
+const cacheStrategiModel = new Map();
+
 export const config = { maxDuration: 60 };
 
 const EMOSI_BAWAAN = [
@@ -146,11 +148,30 @@ function perluCariWeb(teks) {
 
 function ambilKonfigurasiBerpikir(model) {
   const m = String(model || '').toLowerCase();
-  const modelBerpikir = /(gemini-3|gemini-4|flash|lite|pro|hydrogen|argon)/.test(m);
-  if (!modelBerpikir) return null;
-  const butuhBudgetMinimum =
-    m.includes('pro') || m.includes('hydrogen') || m.includes('argon');
-  return { thinkingBudget: butuhBudgetMinimum ? 128 : 0 };
+  if (!m) return null;
+
+  // Gemini 4.x (Argon/Carbon/Hydrogen/Neon/Helium): thinkingBudget tidak didukung
+  // dan selalu memicu 400 INVALID_ARGUMENT; gunakan thinkingLevel.
+  if (/gemini-4|hydrogen|argon|carbon|neon|helium/.test(m)) {
+    return { thinkingLevel: 'LOW' };
+  }
+
+  // Gemini 3.x: thinkingLevel adalah pengganti thinkingBudget.
+  if (/gemini-3/.test(m)) {
+    // 3.7/3.8 Flash tidak mendukung level MINIMAL.
+    if (/3\.(7|8)-flash/.test(m)) {
+      return { thinkingLevel: 'LOW' };
+    }
+    return { thinkingLevel: 'MINIMAL' };
+  }
+
+  // Gemini 2.5 ke bawah masih memakai thinkingBudget.
+  if (/gemini-2\.5|gemini-2\.0|gemini-1\.5/.test(m)) {
+    const butuhBudgetMinimum = m.includes('pro');
+    return { thinkingBudget: butuhBudgetMinimum ? 128 : 0 };
+  }
+
+  return null;
 }
 
 function ambilBatasTokenKeluaran(length) {
@@ -552,42 +573,88 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
     ];
 
     const suhu = Number(temperature);
-    const generationConfig = {
-      temperature: Number.isFinite(suhu) ? suhu : 0.8,
-      maxOutputTokens: ambilBatasTokenKeluaran(length),
-    };
+    const suhuFinal = Number.isFinite(suhu) ? suhu : 0.8;
+    const batasToken = ambilBatasTokenKeluaran(length);
     const konfigurasiBerpikir = ambilKonfigurasiBerpikir(model);
-    if (konfigurasiBerpikir) {
-      generationConfig.thinkingConfig = konfigurasiBerpikir;
-    }
 
-    const payload = {
-      system_instruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig,
-    };
+    // Kandidat generationConfig dari paling optimal ke paling aman.
+    // Jika Gemini menolak 400 INVALID_ARGUMENT, coba kandidat berikutnya
+    // lalu simpan indeks yang berhasil untuk request selanjutnya.
+    const daftarKonfigurasi = [];
+    if (konfigurasiBerpikir) {
+      daftarKonfigurasi.push({
+        temperature: suhuFinal,
+        maxOutputTokens: batasToken,
+        thinkingConfig: konfigurasiBerpikir,
+      });
+    }
+    daftarKonfigurasi.push({ temperature: suhuFinal, maxOutputTokens: batasToken });
+    daftarKonfigurasi.push({ maxOutputTokens: batasToken });
+    daftarKonfigurasi.push({ temperature: suhuFinal });
+    daftarKonfigurasi.push(null);
 
     const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
     const url = GEMINI_BASE + encodeURIComponent(model) + ':' + action + 'key=' + apiKey;
 
-    const geminiRes = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(BATAS_WAKTU_GEMINI),
-    });
+    const kunciCache = String(model || 'default');
+    const indeksCache = cacheStrategiModel.get(kunciCache);
+    const indeksMulai =
+      Number.isInteger(indeksCache) && indeksCache < daftarKonfigurasi.length
+        ? indeksCache
+        : 0;
 
-    if (geminiRes.status === 429) {
-      return res.status(429).json({
-        error: 'Kuota API Gemini lagi penuh sebentar, tunggu 1 menit ya.',
+    let geminiRes = null;
+    let errTerakhir = '';
+
+    for (let i = indeksMulai; i < daftarKonfigurasi.length; i++) {
+      const generationConfig = daftarKonfigurasi[i];
+      const payload = {
+        system_instruction: { parts: [{ text: systemInstruction }] },
+        contents,
+      };
+      if (generationConfig) {
+        payload.generationConfig = generationConfig;
+      }
+
+      const resGemini = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(BATAS_WAKTU_GEMINI),
       });
+
+      if (resGemini.ok) {
+        geminiRes = resGemini;
+        if (cacheStrategiModel.get(kunciCache) !== i) {
+          cacheStrategiModel.set(kunciCache, i);
+        }
+        break;
+      }
+
+      if (resGemini.status === 429) {
+        return res.status(429).json({
+          error: 'Kuota API Gemini lagi penuh sebentar, tunggu 1 menit ya.',
+        });
+      }
+
+      const errText = await resGemini.text();
+      errTerakhir = errText;
+
+      // Hanya 400 karena konfigurasi yang dicoba fallback; error lain langsung diteruskan.
+      const bolehCobaKandidatLain =
+        resGemini.status === 400 && !/API key not valid/i.test(errText);
+      if (!bolehCobaKandidatLain) {
+        return res.status(resGemini.status).json({
+          error: 'Gagal terhubung ke Gemini',
+          detail: errText,
+        });
+      }
     }
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
-      return res.status(geminiRes.status).json({
+    if (!geminiRes) {
+      return res.status(400).json({
         error: 'Gagal terhubung ke Gemini',
-        detail: errText,
+        detail: errTerakhir,
       });
     }
 
