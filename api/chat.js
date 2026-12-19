@@ -625,6 +625,7 @@ ${customPrompt ? `\nInstruksi Tambahan Pengguna:\n${customPrompt}` : ''}
 
       if (resGemini.ok) {
         geminiRes = resGemini;
+        res.setHeader('X-Strategi-Gemini', String(i));
         if (cacheStrategiModel.get(kunciCache) !== i) {
           cacheStrategiModel.set(kunciCache, i);
         }
